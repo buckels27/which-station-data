@@ -9,7 +9,7 @@ compared with their predicted time, especially trains still on the Epping branch
   20-second poll. Append-only: files are never edited or deleted.
 - `data/MANIFEST.jsonl`: per file, sha256, line counts, code commit, Node version, run id.
 - `tools/record-predictions.mjs`: the recorder. `tools/analyse-predictions.mjs`: the analysis.
-- `.github/workflows/collect-predictions.yml`: the rota (9 x 40 min a week, until 2027-01-31).
+- `.github/workflows/collect-predictions.yml`: the rota (24 x 50 min a week, 2026-12-11 to 2026-12-23).
 
 ```bash
 node tools/analyse-predictions.mjs data/raw/*.jsonl | tee analysis-$(date +%F).txt
