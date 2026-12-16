@@ -10,7 +10,7 @@ compared with their predicted time, especially trains still on the Epping branch
 - `data/MANIFEST.jsonl`: per file, sha256, line counts, code commit, Node version, run id.
 - `tools/record-predictions.mjs`: the recorder. `tools/analyse-predictions.mjs`: the analysis.
 - `tools/plan-slot.sh`: the weekly rota (London times), the single source of truth for strata.
-- `.github/workflows/collect-predictions.yml`: the rota (9 x 40 min sessions a week, 2026-12-11 to 2027-01-31; the first week was collected under an earlier denser rota of 50 min sessions).
+- `.github/workflows/collect-predictions.yml`: the rota (9 x 40 min sessions a week, 2026-12-11 to 2026-12-23; the first week was collected under an earlier denser rota of 50 min sessions. Collection stops for good after 23 Dec, with no holiday-period or January sessions).
 
 ```bash
 node tools/analyse-predictions.mjs data/raw/*.jsonl | tee analysis-$(date +%F).txt

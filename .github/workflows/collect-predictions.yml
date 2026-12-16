@@ -62,7 +62,7 @@ concurrency:
 
 env:
   COLLECT_FROM: "2026-12-11"
-  COLLECT_UNTIL: "2027-01-31"
+  COLLECT_UNTIL: "2026-12-23"
 
 jobs:
   collect:
