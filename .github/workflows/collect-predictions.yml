@@ -1,60 +1,34 @@
-# Stratified collection of TfL arrival predictions, to re-size
+# Continuous collection of TfL arrival predictions, to re-size
 # EPPING_BRANCH_EARLY_MIN in app.js. See README "Collecting prediction data".
 #
-# Each session records Wanstead + Snaresbrook predictions every 20 s for 40 min
-# using tools/record-predictions.mjs, then appends the untouched raw file to
-# data/raw/ on main. Raw files are never edited or overwritten.
-#
-# The weekly rota (9 sessions) lives in tools/plan-slot.sh, in London time.
-# GitHub cron is UTC, which equals London time until the clocks change on
-# 28 March 2027 (after COLLECT_UNTIL). GitHub scheduled runs can start late or
-# be dropped, so each slot is triggered three times (+0, +10, +20 min). A run
-# records only if it starts within 30 min after a slot AND no file exists yet
-# for that day and stratum; any other trigger exits without recording.
+# GitHub scheduled runs were found to start 4 to 7 hours late, so timed rota
+# slots cannot work. Instead the workflow chains itself: each run records
+# Wanstead + Snaresbrook predictions every 20 s for 40 min using
+# tools/record-predictions.mjs, appends the untouched raw file to data/raw/ on
+# main, then dispatches the next run. Overnight (01:00-05:00 London, no trains)
+# a run first sleeps until 05:00. The cron below is only a safety net to
+# restart the chain if it ever breaks; at most one extra run waits in the queue.
+# The stratum is taken from the London time the session starts. The chain stops
+# after COLLECT_UNTIL (London date). Raw files are never edited or overwritten.
 name: Collect TfL predictions
 
 on:
   schedule:
-    - cron: "0 12 * * MON"        # MON 12:00  interpeak
-    - cron: "10 12 * * MON"       # MON 12:10  interpeak
-    - cron: "20 12 * * MON"       # MON 12:20  interpeak
-    - cron: "0 17 * * MON"        # MON 17:00  pm_peak
-    - cron: "10 17 * * MON"       # MON 17:10  pm_peak
-    - cron: "20 17 * * MON"       # MON 17:20  pm_peak
-    - cron: "0 8 * * TUE"         # TUE 08:00  am_peak
-    - cron: "10 8 * * TUE"        # TUE 08:10  am_peak
-    - cron: "20 8 * * TUE"        # TUE 08:20  am_peak
-    - cron: "0 14 * * WED"        # WED 14:00  interpeak
-    - cron: "10 14 * * WED"       # WED 14:10  interpeak
-    - cron: "20 14 * * WED"       # WED 14:20  interpeak
-    - cron: "0 20 * * WED"        # WED 20:00  evening
-    - cron: "10 20 * * WED"       # WED 20:10  evening
-    - cron: "20 20 * * WED"       # WED 20:20  evening
-    - cron: "30 7 * * THU"        # THU 07:30  am_peak
-    - cron: "40 7 * * THU"        # THU 07:40  am_peak
-    - cron: "50 7 * * THU"        # THU 07:50  am_peak
-    - cron: "30 17 * * FRI"       # FRI 17:30  pm_peak
-    - cron: "40 17 * * FRI"       # FRI 17:40  pm_peak
-    - cron: "50 17 * * FRI"       # FRI 17:50  pm_peak
-    - cron: "0 11 * * SAT"        # SAT 11:00  weekend
-    - cron: "10 11 * * SAT"       # SAT 11:10  weekend
-    - cron: "20 11 * * SAT"       # SAT 11:20  weekend
-    - cron: "0 15 * * SUN"        # SUN 15:00  weekend
-    - cron: "10 15 * * SUN"       # SUN 15:10  weekend
-    - cron: "20 15 * * SUN"       # SUN 15:20  weekend
+    - cron: "7,37 * * * *"
   workflow_dispatch:
     inputs:
       period:
-        description: "Label for a manual run"
+        description: "Label for a manual run (auto = by London time, and keeps the chain going)"
         type: choice
-        options: [am_peak, interpeak, pm_peak, evening, weekend, test]
-        default: test
+        options: [auto, am_peak, interpeak, pm_peak, evening, weekend, test]
+        default: auto
       minutes:
         description: "Minutes to record"
         default: "40"
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: collect-predictions
@@ -63,11 +37,12 @@ concurrency:
 env:
   COLLECT_FROM: "2026-12-11"
   COLLECT_UNTIL: "2026-12-23"
+  GH_TOKEN: ${{ github.token }}
 
 jobs:
   collect:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -77,18 +52,29 @@ jobs:
       - name: Work out stratum and duration
         id: plan
         run: |
+          AUTO=false
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.period }}" = "auto" ]; then AUTO=true; fi
+          echo "auto=$AUTO" >> "$GITHUB_OUTPUT"
           TODAY=$(TZ=Europe/London date +%F)
-          skip() { echo "$1"; echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0; }
-          if [ "${{ github.event_name }}" = "schedule" ]; then
+          if [ "$AUTO" = true ]; then
             if [[ "$TODAY" > "$COLLECT_UNTIL" ]] || [[ "$TODAY" < "$COLLECT_FROM" ]]; then
-              skip "Outside collection window, nothing to do."
+              echo "Outside collection window, chain stops."; echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0
             fi
-            P=$(tools/plan-slot.sh "$(TZ=Europe/London date +%u)" "$(TZ=Europe/London date +%H:%M)")
-            [ -n "$P" ] || skip "Not within 30 min after a rota slot, nothing to do."
-            if ls data/raw/${TODAY}T*_${P}.jsonl >/dev/null 2>&1; then
-              skip "Already recorded $P for $TODAY, nothing to do."
+            H=$(TZ=Europe/London date +%-H)
+            if [ "$H" -ge 1 ] && [ "$H" -lt 5 ]; then
+              NOW=$(date +%s); TARGET=$(TZ=Europe/London date -d "05:00" +%s)
+              echo "Overnight, sleeping $((TARGET - NOW)) s until 05:00 London."
+              sleep $((TARGET - NOW))
             fi
-            M=40
+            TODAY=$(TZ=Europe/London date +%F)
+            if [[ "$TODAY" > "$COLLECT_UNTIL" ]]; then echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+            DOW=$(TZ=Europe/London date +%u); H=$(TZ=Europe/London date +%-H)
+            if [ "$DOW" -ge 6 ]; then P=weekend
+            elif [ "$H" -lt 10 ]; then P=am_peak
+            elif [ "$H" -lt 16 ]; then P=interpeak
+            elif [ "$H" -lt 19 ]; then P=pm_peak
+            else P=evening; fi
+            M="${{ inputs.minutes }}"; M="${M:-40}"
           else
             P="${{ inputs.period }}"; M="${{ inputs.minutes }}"
           fi
@@ -111,7 +97,7 @@ jobs:
         run: |
           F="${{ steps.plan.outputs.file }}"
           SRC="$RUNNER_TEMP/raw/$F"
-          [ -s "$SRC" ] || { echo "No data recorded."; exit 1; }
+          [ -s "$SRC" ] || { echo "No data recorded (no trains or no output), nothing to commit."; exit 0; }
           git config user.name "prediction-collector"
           git config user.email "actions@users.noreply.github.com"
           mkdir -p data/raw
@@ -125,3 +111,7 @@ jobs:
           git add data
           git commit -m "data: $F"
           for i in 1 2 3; do git push origin HEAD:main && break || { git pull --rebase origin main; }; done
+
+      - name: Start the next session
+        if: always() && steps.plan.outputs.auto == 'true' && steps.plan.outputs.skip != 'true'
+        run: gh workflow run collect-predictions.yml --ref main -f period=auto -f minutes=40
